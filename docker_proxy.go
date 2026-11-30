@@ -16,6 +16,7 @@ import (
 	"github.com/docker/docker/client"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/logger"
+	disconnect "github.com/gtoxlili/fiber-disconnect"
 	"github.com/rs/zerolog/log"
 	"github.com/valyala/fasthttp"
 )
@@ -137,13 +138,19 @@ func (s *DockerProxyServer) handleEvents(c fiber.Ctx) error {
 		}
 	}
 
-	eventsCh, errCh := s.upstream.Events(context.Background(), events.ListOptions{Filters: fa})
+	ctx, cancel := disconnect.Watch(c)
+	eventsCh, errCh := s.upstream.Events(ctx, events.ListOptions{Filters: fa})
 
 	c.Status(fiber.StatusOK).RequestCtx().SetBodyStreamWriter(fasthttp.StreamWriter(func(w *bufio.Writer) {
+		// The writer outlives the Fiber handler.
+		defer cancel()
 		encoder := json.NewEncoder(w)
 		for {
 			select {
-			case event := <-eventsCh:
+			case event, ok := <-eventsCh:
+				if !ok {
+					return
+				}
 				if event.Type == "container" {
 					event.Actor.Attributes = s.filterLabels(event.Actor.Attributes)
 					// drop events from unexposed containers so the provider never re-lists them
@@ -155,19 +162,19 @@ func (s *DockerProxyServer) handleEvents(c fiber.Ctx) error {
 				err := encoder.Encode(event)
 				if err != nil {
 					log.Error().Msgf("Error encoding event: %v", err)
+					return
 				}
 			case err := <-errCh:
 				if err != nil {
-					e := encoder.Encode(err)
-					if e != nil {
-						log.Error().Msgf("Error encoding error: %v", e)
-					}
-					return
+					log.Debug().Err(err).Msg("Docker event stream closed")
 				}
+				return
+			case <-ctx.Done():
+				return
 			}
 			err := w.Flush()
 			if err != nil {
-				break
+				return
 			}
 		}
 	}))
@@ -198,7 +205,7 @@ func (s *DockerProxyServer) start() (*fiber.App, string) {
 		log.Fatal().Err(err)
 	}
 
-	go app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true})
+	go app.Listener(disconnect.Listener(listener), fiber.ListenConfig{DisableStartupMessage: true})
 
 	dockerEndpoint := fmt.Sprintf("http://localhost:%d", listener.Addr().(*net.TCPAddr).Port)
 	log.Debug().Msgf("Started docker proxy at %s with label prefix '%s'", dockerEndpoint, s.labelPrefix)
