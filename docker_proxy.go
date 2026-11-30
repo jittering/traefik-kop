@@ -193,7 +193,14 @@ func (s *DockerProxyServer) start() (*fiber.App, string) {
 		app.Use(logger.New())
 	}
 
-	app.All("/_ping", func(ctx fiber.Ctx) error { return ctx.SendStatus(fiber.StatusNoContent) })
+	app.All("/_ping", func(c fiber.Ctx) error {
+		ping, err := s.upstream.Ping(c.Context())
+		if err != nil {
+			return c.Status(fiber.StatusBadGateway).SendString(err.Error())
+		}
+		c.Set("API-Version", ping.APIVersion)
+		return c.SendString("OK")
+	})
 	app.Get("/v*/version", s.handleVersion)
 	app.Get("/v*/containers/json", s.handleContainersList)
 	app.Get("/v*/containers/:id/json", s.handleContainerInspect)

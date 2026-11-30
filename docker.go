@@ -2,17 +2,21 @@ package traefikkop
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
+	"github.com/docker/cli/cli/connhelper"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
 	"github.com/docker/go-connections/nat"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/traefik/traefik/v3/pkg/provider/docker"
 )
 
 // Copied from traefik. See docker provider package for original impl
@@ -28,16 +32,8 @@ type dockerCache struct {
 // Non-zero throws an error
 const defaultTimeout = time.Duration(0)
 
-func createDockerClient(endpoint string) (client.APIClient, error) {
-	opts, err := getClientOpts(endpoint)
-	if err != nil {
-		return nil, err
-	}
-
-	httpHeaders := map[string]string{
-		"User-Agent": "traefik-kop " + Version,
-	}
-	opts = append(opts, client.WithHTTPHeaders(httpHeaders))
+func createDockerClient(endpoint string, opts ...client.Opt) (client.APIClient, error) {
+	opts = append([]client.Opt{client.WithHost(endpoint), client.WithUserAgent("traefik-kop " + Version)}, opts...)
 
 	// Use API version negotiation for compatibility with both old and new Docker daemons
 	// This fixes the issue with Docker CE 29.0.0 which requires minimum API version 1.44
@@ -46,13 +42,28 @@ func createDockerClient(endpoint string) (client.APIClient, error) {
 	return client.NewClientWithOpts(opts...)
 }
 
-func getClientOpts(endpoint string) ([]client.Opt, error) {
-	// we currently do not support ssh, so skip helper setup
-	opts := []client.Opt{
-		client.WithHost(endpoint),
-		client.WithTimeout(time.Duration(defaultTimeout)),
+func upstreamDockerClient(cfg docker.ClientConfig) (client.APIClient, error) {
+	opts := []client.Opt{client.WithTLSClientConfigFromEnv(), client.WithVersionFromEnv()}
+	helper, err := connhelper.GetConnectionHelper(cfg.Endpoint)
+	if err != nil {
+		return nil, err
 	}
-	return opts, nil
+	if helper != nil {
+		cfg.Endpoint = helper.Host
+		opts = append(opts, client.WithDialContext(helper.Dialer))
+	} else if cfg.TLS != nil {
+		tlsConfig, err := cfg.TLS.CreateTLSConfig(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, client.WithHTTPClient(&http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig}}))
+	}
+	if cfg.Username != "" && cfg.Password != "" {
+		auth := base64.StdEncoding.EncodeToString([]byte(cfg.Username + ":" + cfg.Password))
+		opts = append(opts, client.WithHTTPHeaders(map[string]string{"Authorization": "Basic " + auth}))
+	}
+	opts = append(opts, client.WithTimeout(time.Duration(cfg.HTTPClientTimeout)))
+	return createDockerClient(cfg.Endpoint, opts...)
 }
 
 // populate the cache with the current list of running containers and their details.

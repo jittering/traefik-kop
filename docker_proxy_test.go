@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/client"
@@ -28,6 +29,10 @@ type proxyStubClient struct {
 func (s *proxyStubClient) ContainerList(ctx context.Context, options container.ListOptions) ([]container.Summary, error) {
 	s.lastListAll = options.All
 	return s.containers, nil
+}
+
+func (s *proxyStubClient) Ping(context.Context) (types.Ping, error) {
+	return types.Ping{APIVersion: "1.48"}, nil
 }
 
 func (s *proxyStubClient) Events(ctx context.Context, options events.ListOptions) (<-chan events.Message, <-chan error) {

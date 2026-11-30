@@ -136,6 +136,10 @@ func (d DockerAPIStub) NetworkList(ctx context.Context, options network.ListOpti
 func createHTTPServer() (*fiber.App, string) {
 	app := fiber.New()
 	app.Use(logger.New())
+	app.All("/_ping", func(c fiber.Ctx) error {
+		c.Set("API-Version", "1.48")
+		return c.SendString("OK")
+	})
 
 	app.Get("/v*/version", func(c fiber.Ctx) error {
 		version, err := dockerAPI.ServerVersion(c.Context())

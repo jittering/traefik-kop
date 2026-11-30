@@ -273,14 +273,6 @@ func doStart(c *cli.Context) error {
 		log.Fatal().Msg("--redis-sentinel-addrs is required when using --redis-sentinel-master")
 	}
 
-	if os.Getenv("DOCKER_HOST") != "" {
-		if config.DockerPrefix != "" {
-			log.Fatal().Msgf("Using the DOCKER_HOST env var with the DOCKER PREFIX feature is not allowed; use DOCKER_ADDR to set the Docker endpoint instead")
-		} else if config.DockerHost != os.Getenv("DOCKER_HOST") {
-			log.Warn().Msgf("Setting the DOCKER_HOST env var in addition to the --docker-host flag or DOCKER_ADDR env var is not recommended and may cause unexpected behavior.")
-		}
-	}
-
 	setupLogging(c.Bool("verbose"))
 	log.Debug().Msgf("using traefik-kop config: %s", fmt.Sprintf("%+v", config))
 
