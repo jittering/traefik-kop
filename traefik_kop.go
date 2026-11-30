@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
@@ -98,6 +99,9 @@ func Start(config Config) {
 	os.Unsetenv("DOCKER_HOST")
 	os.Unsetenv("DOCKER_CERT_PATH")
 	proxy := createProxy(upstream, config.DockerPrefix, dp.ExposedByDefault)
+	if !dp.UseBindPortIP && !config.SkipReplace {
+		proxy.starts = make(chan struct{}, 1)
+	}
 	_, addr := proxy.start()
 	dp.ClientConfig = docker.ClientConfig{Endpoint: addr}
 	dockerClient, err := createDockerClient(addr)
@@ -156,10 +160,40 @@ func Start(config Config) {
 	}
 
 	watcher := newConfigurationWatcher(routinesPool, multiProvider)
+	if proxy.starts != nil {
+		handleConfigChange = refreshOnStart(handleConfigChange, proxy.starts, routinesPool)
+	}
 	watcher.AddListener(handleConfigChange)
 	watcher.Start()
 
 	select {} // go forever
+}
+
+// Traefik suppresses identical internal configurations even when a restart
+// changes the published port. Replay from before replaceIPs mutated the URLs.
+func refreshOnStart(handle func(dynamic.Configuration), starts <-chan struct{}, pool *safe.Pool) func(dynamic.Configuration) {
+	var mu sync.Mutex
+	var last *dynamic.Configuration
+	pool.GoCtx(func(ctx context.Context) {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-starts:
+				mu.Lock()
+				if last != nil {
+					handle(*last.DeepCopy())
+				}
+				mu.Unlock()
+			}
+		}
+	})
+	return func(conf dynamic.Configuration) {
+		mu.Lock()
+		defer mu.Unlock()
+		last = conf.DeepCopy()
+		handle(conf)
+	}
 }
 
 func keepStoreAlive(ctx context.Context, store TraefikStore, interval time.Duration) {

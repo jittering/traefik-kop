@@ -40,6 +40,7 @@ type DockerProxyServer struct {
 	upstream         client.APIClient
 	labelPrefix      string
 	exposedByDefault bool
+	starts           chan struct{}
 }
 
 func createProxy(upstream client.APIClient, labelPrefix string, exposedByDefault bool) *DockerProxyServer {
@@ -164,16 +165,21 @@ func (s *DockerProxyServer) handleEvents(c fiber.Ctx) error {
 					log.Error().Msgf("Error encoding event: %v", err)
 					return
 				}
+				if w.Flush() != nil {
+					return
+				}
+				if event.Type == events.ContainerEventType && event.Action == events.ActionStart {
+					select {
+					case s.starts <- struct{}{}:
+					default:
+					}
+				}
 			case err := <-errCh:
 				if err != nil {
 					log.Debug().Err(err).Msg("Docker event stream closed")
 				}
 				return
 			case <-ctx.Done():
-				return
-			}
-			err := w.Flush()
-			if err != nil {
 				return
 			}
 		}

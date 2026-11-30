@@ -380,6 +380,11 @@ The default interval of 60 seconds should be light so as not to cause any
 issues, however it can be adjusted as needed via the `KOP_POLL_INTERVAL` env var
 or set to 0 to disable it completely.
 
+With KOP's default IP and port replacement, a visible container's `start`
+event also refreshes published endpoints. This picks up a new ephemeral host
+port after `docker restart` even when the container IP stays the same and
+polling is disabled.
+
 ### Traefik Docker Provider Config
 
 In addition to the simple `--docker-host` setting above, all [Docker Provider

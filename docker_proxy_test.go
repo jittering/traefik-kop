@@ -155,7 +155,7 @@ func Test_proxyDropsUnexposedEvents(t *testing.T) {
 	stub := &proxyStubClient{eventsCh: make(chan events.Message, 2)}
 	stub.eventsCh <- events.Message{
 		Type:   events.ContainerEventType,
-		Action: events.ActionDie,
+		Action: events.ActionStart,
 		Actor:  events.Actor{ID: "unexposed", Attributes: map[string]string{"name": "oneshot-job"}},
 	}
 	stub.eventsCh <- events.Message{
@@ -165,9 +165,8 @@ func Test_proxyDropsUnexposedEvents(t *testing.T) {
 	}
 
 	proxyServer := createProxy(stub, "", false)
+	proxyServer.starts = make(chan struct{}, 2)
 	papp, proxyDockerEndpoint := proxyServer.start()
-	// the events stream connection never closes on its own, so a graceful
-	// Shutdown would block forever
 	defer papp.ShutdownWithTimeout(100 * time.Millisecond)
 
 	cli, err := createDockerClient(proxyDockerEndpoint)
@@ -186,6 +185,12 @@ func Test_proxyDropsUnexposedEvents(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for event")
 	}
+	select {
+	case <-proxyServer.starts:
+	case <-time.After(5 * time.Second):
+		t.Fatal("visible start did not trigger refresh")
+	}
+	assert.Empty(t, proxyServer.starts)
 }
 
 func Test_dockerProxyServerNoPrefix(t *testing.T) {
