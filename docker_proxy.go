@@ -14,8 +14,9 @@ import (
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/client"
-	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/logger"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/logger"
+	disconnect "github.com/gtoxlili/fiber-disconnect"
 	"github.com/rs/zerolog/log"
 	"github.com/valyala/fasthttp"
 )
@@ -39,6 +40,7 @@ type DockerProxyServer struct {
 	upstream         client.APIClient
 	labelPrefix      string
 	exposedByDefault bool
+	starts           chan struct{}
 }
 
 func createProxy(upstream client.APIClient, labelPrefix string, exposedByDefault bool) *DockerProxyServer {
@@ -86,7 +88,7 @@ func (s *DockerProxyServer) filterLabels(labels map[string]string) map[string]st
 	return newLabels
 }
 
-func (s *DockerProxyServer) handleVersion(c *fiber.Ctx) error {
+func (s *DockerProxyServer) handleVersion(c fiber.Ctx) error {
 	v, err := s.upstream.ServerVersion(context.Background())
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
@@ -94,8 +96,8 @@ func (s *DockerProxyServer) handleVersion(c *fiber.Ctx) error {
 	return c.JSON(v)
 }
 
-func (s *DockerProxyServer) handleContainersList(c *fiber.Ctx) error {
-	containers, err := s.upstream.ContainerList(context.Background(), container.ListOptions{All: c.QueryBool("all")})
+func (s *DockerProxyServer) handleContainersList(c fiber.Ctx) error {
+	containers, err := s.upstream.ContainerList(context.Background(), container.ListOptions{All: fiber.Query[bool](c, "all")})
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -113,7 +115,7 @@ func (s *DockerProxyServer) handleContainersList(c *fiber.Ctx) error {
 	return c.JSON(filtered)
 }
 
-func (s *DockerProxyServer) handleContainerInspect(c *fiber.Ctx) error {
+func (s *DockerProxyServer) handleContainerInspect(c fiber.Ctx) error {
 	container, err := s.upstream.ContainerInspect(context.Background(), c.Params("id"))
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
@@ -126,7 +128,7 @@ func (s *DockerProxyServer) handleContainerInspect(c *fiber.Ctx) error {
 	return c.JSON(container)
 }
 
-func (s *DockerProxyServer) handleEvents(c *fiber.Ctx) error {
+func (s *DockerProxyServer) handleEvents(c fiber.Ctx) error {
 	var fa filters.Args
 	f := c.Query("filters")
 	if f != "" {
@@ -137,13 +139,19 @@ func (s *DockerProxyServer) handleEvents(c *fiber.Ctx) error {
 		}
 	}
 
-	eventsCh, errCh := s.upstream.Events(context.Background(), events.ListOptions{Filters: fa})
+	ctx, cancel := disconnect.Watch(c)
+	eventsCh, errCh := s.upstream.Events(ctx, events.ListOptions{Filters: fa})
 
-	c.Status(fiber.StatusOK).Context().SetBodyStreamWriter(fasthttp.StreamWriter(func(w *bufio.Writer) {
+	c.Status(fiber.StatusOK).RequestCtx().SetBodyStreamWriter(fasthttp.StreamWriter(func(w *bufio.Writer) {
+		// The writer outlives the Fiber handler.
+		defer cancel()
 		encoder := json.NewEncoder(w)
 		for {
 			select {
-			case event := <-eventsCh:
+			case event, ok := <-eventsCh:
+				if !ok {
+					return
+				}
 				if event.Type == "container" {
 					event.Actor.Attributes = s.filterLabels(event.Actor.Attributes)
 					// drop events from unexposed containers so the provider never re-lists them
@@ -155,19 +163,24 @@ func (s *DockerProxyServer) handleEvents(c *fiber.Ctx) error {
 				err := encoder.Encode(event)
 				if err != nil {
 					log.Error().Msgf("Error encoding event: %v", err)
+					return
+				}
+				if w.Flush() != nil {
+					return
+				}
+				if event.Type == events.ContainerEventType && event.Action == events.ActionStart {
+					select {
+					case s.starts <- struct{}{}:
+					default:
+					}
 				}
 			case err := <-errCh:
 				if err != nil {
-					e := encoder.Encode(err)
-					if e != nil {
-						log.Error().Msgf("Error encoding error: %v", e)
-					}
-					return
+					log.Debug().Err(err).Msg("Docker event stream closed")
 				}
-			}
-			err := w.Flush()
-			if err != nil {
-				break
+				return
+			case <-ctx.Done():
+				return
 			}
 		}
 	}))
@@ -175,18 +188,25 @@ func (s *DockerProxyServer) handleEvents(c *fiber.Ctx) error {
 	return nil
 }
 
-func (s *DockerProxyServer) handleNotFound(c *fiber.Ctx) error {
+func (s *DockerProxyServer) handleNotFound(c fiber.Ctx) error {
 	log.Warn().Msgf("Unhandled request: %s %s", c.Method(), c.OriginalURL())
 	return c.Status(fiber.StatusNotFound).SendString("Not Found")
 }
 
 func (s *DockerProxyServer) start() (*fiber.App, string) {
-	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	app := fiber.New()
 	if os.Getenv("DEBUG") != "" {
 		app.Use(logger.New())
 	}
 
-	app.All("/_ping", func(ctx *fiber.Ctx) error { return ctx.SendStatus(fiber.StatusNoContent) })
+	app.All("/_ping", func(c fiber.Ctx) error {
+		ping, err := s.upstream.Ping(c.Context())
+		if err != nil {
+			return c.Status(fiber.StatusBadGateway).SendString(err.Error())
+		}
+		c.Set("API-Version", ping.APIVersion)
+		return c.SendString("OK")
+	})
 	app.Get("/v*/version", s.handleVersion)
 	app.Get("/v*/containers/json", s.handleContainersList)
 	app.Get("/v*/containers/:id/json", s.handleContainerInspect)
@@ -195,10 +215,10 @@ func (s *DockerProxyServer) start() (*fiber.App, string) {
 
 	listener, err := getAvailablePort()
 	if err != nil {
-		log.Fatal().Err(err)
+		log.Fatal().Err(err).Msg("failed to bind Docker proxy listener")
 	}
 
-	go app.Listener(listener)
+	go app.Listener(disconnect.Listener(listener), fiber.ListenConfig{DisableStartupMessage: true})
 
 	dockerEndpoint := fmt.Sprintf("http://localhost:%d", listener.Addr().(*net.TCPAddr).Port)
 	log.Debug().Msgf("Started docker proxy at %s with label prefix '%s'", dockerEndpoint, s.labelPrefix)

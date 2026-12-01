@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
@@ -86,34 +88,29 @@ func createConfigHandler(config Config, store TraefikStore, dp *docker.Provider,
 
 // Start the main traefik-kop run-loop
 func Start(config Config) {
-	dockerClient, err := createDockerClient(config.DockerHost)
+	if config.PollInterval < 0 {
+		log.Fatal().Msg("--poll-interval must be non-negative (0 disables polling)")
+	}
+
+	dp := newDockerProvider(config)
+	upstream, err := upstreamDockerClient(dp.ClientConfig)
 	if err != nil {
 		log.Fatal().Msgf("failed to create docker client: %s", err)
 	}
 
-	dp := newDockerProvider(config)
-
-	// When a label prefix is set, or when containers are not exposed by
-	// default, route the docker API through an in-process proxy. The proxy
-	// strips the label prefix and hides containers traefik-kop would not
-	// expose, so the docker provider never inspects or reacts to them.
-	//
-	// Docker client is used in two places:
-	// 		- Docker Provider which is used by traefik
-	//    - dockerCache used by traefik-kop to lookup container info
-	//
-	// The real docker client is only used by the proxy.
-	// All other usage goes via docker client connecting to the proxy.
-	if config.DockerPrefix != "" || !dp.ExposedByDefault {
-		dockerProxy := createProxy(dockerClient, config.DockerPrefix, dp.ExposedByDefault)
-		_, dockerProxyAddr := dockerProxy.start()
-		config.DockerHost = dockerProxyAddr
-		dockerClient, err = createDockerClient(dockerProxyAddr)
-		if err != nil {
-			log.Fatal().Msgf("failed to create docker client for proxy: %s", err)
-		}
-		// rebuild the provider so it connects through the proxy
-		dp = newDockerProvider(config)
+	// Traefik applies client.FromEnv after its explicit endpoint. These
+	// settings belong to the upstream connection, not the local proxy.
+	os.Unsetenv("DOCKER_HOST")
+	os.Unsetenv("DOCKER_CERT_PATH")
+	proxy := createProxy(upstream, config.DockerPrefix, dp.ExposedByDefault)
+	if !dp.UseBindPortIP && !config.SkipReplace {
+		proxy.starts = make(chan struct{}, 1)
+	}
+	_, addr := proxy.start()
+	dp.ClientConfig = docker.ClientConfig{Endpoint: addr}
+	dockerClient, err := createDockerClient(addr)
+	if err != nil {
+		log.Fatal().Msgf("failed to create docker client for proxy: %s", err)
 	}
 
 	redisTLS, err := config.RedisTLS.Build()
@@ -149,13 +146,13 @@ func Start(config Config) {
 
 	handleConfigChange := createConfigHandler(config, store, dp, dockerClient)
 
-	pollingDockerProvider := newDockerProvider(config)
+	pollingDockerProvider := *dp
 	pollingDockerProvider.Watch = false
 	multiProvider := NewMultiProvider([]provider.Provider{
 		providerAggregator,
 		NewPollingProvider(
 			time.Second*time.Duration(config.PollInterval),
-			pollingDockerProvider,
+			&pollingDockerProvider,
 			store,
 		),
 	})
@@ -167,10 +164,40 @@ func Start(config Config) {
 	}
 
 	watcher := newConfigurationWatcher(routinesPool, multiProvider)
+	if proxy.starts != nil {
+		handleConfigChange = refreshOnStart(handleConfigChange, proxy.starts, routinesPool)
+	}
 	watcher.AddListener(handleConfigChange)
 	watcher.Start()
 
 	select {} // go forever
+}
+
+// Traefik suppresses identical internal configurations even when a restart
+// changes the published port. Replay from before replaceIPs mutated the URLs.
+func refreshOnStart(handle func(dynamic.Configuration), starts <-chan struct{}, pool *safe.Pool) func(dynamic.Configuration) {
+	var mu sync.Mutex
+	var last *dynamic.Configuration
+	pool.GoCtx(func(ctx context.Context) {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-starts:
+				mu.Lock()
+				if last != nil {
+					handle(*last.DeepCopy())
+				}
+				mu.Unlock()
+			}
+		}
+	})
+	return func(conf dynamic.Configuration) {
+		mu.Lock()
+		defer mu.Unlock()
+		last = conf.DeepCopy()
+		handle(conf)
+	}
 }
 
 func keepStoreAlive(ctx context.Context, store TraefikStore, interval time.Duration) {

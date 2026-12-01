@@ -3,9 +3,13 @@ package traefikkop
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/url"
+	"runtime"
 	"testing"
 	"time"
 
+	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/client"
@@ -16,9 +20,10 @@ import (
 // testing the exposed-by-default filtering
 type proxyStubClient struct {
 	client.APIClient
-	containers  []container.Summary
-	eventsCh    chan events.Message
-	lastListAll bool
+	containers   []container.Summary
+	eventsCh     chan events.Message
+	eventContext chan context.Context
+	lastListAll  bool
 }
 
 func (s *proxyStubClient) ContainerList(ctx context.Context, options container.ListOptions) ([]container.Summary, error) {
@@ -26,8 +31,50 @@ func (s *proxyStubClient) ContainerList(ctx context.Context, options container.L
 	return s.containers, nil
 }
 
+func (s *proxyStubClient) Ping(context.Context) (types.Ping, error) {
+	return types.Ping{APIVersion: "1.48"}, nil
+}
+
 func (s *proxyStubClient) Events(ctx context.Context, options events.ListOptions) (<-chan events.Message, <-chan error) {
+	if s.eventContext != nil {
+		s.eventContext <- ctx
+	}
 	return s.eventsCh, make(chan error)
+}
+
+func TestProxyCancelsIdleEventStreamOnDisconnect(t *testing.T) {
+	switch runtime.GOOS {
+	case "linux", "darwin", "freebsd", "netbsd", "openbsd", "dragonfly":
+	default:
+		t.Skip("disconnect detection requires epoll or kqueue")
+	}
+	stub := &proxyStubClient{eventContext: make(chan context.Context, 1)}
+	app, endpoint := createProxy(stub, "", true).start()
+	defer app.ShutdownWithTimeout(time.Second)
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := fmt.Fprintf(conn, "GET /v1.48/events HTTP/1.1\r\nHost: %s\r\n\r\n", u.Host); err != nil {
+		t.Fatal(err)
+	}
+	var upstream context.Context
+	select {
+	case upstream = <-stub.eventContext:
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxy did not subscribe")
+	}
+	conn.Close() // no Docker event or heartbeat to wake the writer
+	select {
+	case <-upstream.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("idle Docker subscription was not canceled")
+	}
 }
 
 func Test_shouldExpose(t *testing.T) {
@@ -108,7 +155,7 @@ func Test_proxyDropsUnexposedEvents(t *testing.T) {
 	stub := &proxyStubClient{eventsCh: make(chan events.Message, 2)}
 	stub.eventsCh <- events.Message{
 		Type:   events.ContainerEventType,
-		Action: events.ActionDie,
+		Action: events.ActionStart,
 		Actor:  events.Actor{ID: "unexposed", Attributes: map[string]string{"name": "oneshot-job"}},
 	}
 	stub.eventsCh <- events.Message{
@@ -118,9 +165,8 @@ func Test_proxyDropsUnexposedEvents(t *testing.T) {
 	}
 
 	proxyServer := createProxy(stub, "", false)
+	proxyServer.starts = make(chan struct{}, 2)
 	papp, proxyDockerEndpoint := proxyServer.start()
-	// the events stream connection never closes on its own, so a graceful
-	// Shutdown would block forever
 	defer papp.ShutdownWithTimeout(100 * time.Millisecond)
 
 	cli, err := createDockerClient(proxyDockerEndpoint)
@@ -139,6 +185,12 @@ func Test_proxyDropsUnexposedEvents(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for event")
 	}
+	select {
+	case <-proxyServer.starts:
+	case <-time.After(5 * time.Second):
+		t.Fatal("visible start did not trigger refresh")
+	}
+	assert.Empty(t, proxyServer.starts)
 }
 
 func Test_dockerProxyServerNoPrefix(t *testing.T) {

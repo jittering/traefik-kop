@@ -365,7 +365,9 @@ traefik-kop expects to connect to the Docker host API via a unix socket, by
 default at `/var/run/docker.sock`. The location can be overridden via the
 `DOCKER_ADDR` env var or `--docker-host` flag.
 
-Other connection methods (like ssh, http/s) are not supported.
+If `docker.endpoint` is set in the Docker provider configuration, it takes
+precedence. The watcher, poller and port lookups all use the same Docker host
+through KOP's local proxy.
 
 By default, `traefik-kop` will listen for push events via the Docker API in
 order to detect configuration changes. In some circumstances, a change may not
@@ -377,6 +379,11 @@ missed changes.
 The default interval of 60 seconds should be light so as not to cause any
 issues, however it can be adjusted as needed via the `KOP_POLL_INTERVAL` env var
 or set to 0 to disable it completely.
+
+With KOP's default IP and port replacement, a visible container's `start`
+event also refreshes published endpoints. This picks up a new ephemeral host
+port after `docker restart` even when the container IP stays the same and
+polling is disabled.
 
 ### Traefik Docker Provider Config
 

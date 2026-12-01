@@ -1,13 +1,42 @@
 package traefikkop
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/go-connections/nat"
 	"github.com/stretchr/testify/require"
 	"github.com/traefik/traefik/v3/pkg/config/dynamic"
+	"github.com/traefik/traefik/v3/pkg/safe"
 )
+
+func TestStartRefreshResolvesCurrentHostPort(t *testing.T) {
+	client := createTestClient(map[string]string{"traefik.http.services.nginx.loadbalancer.server.scheme": "http"})
+	ports := nat.PortMap{"80/tcp": {{HostIP: "0.0.0.0", HostPort: "32768"}}}
+	client.container.NetworkSettings = &types.NetworkSettings{NetworkSettingsBase: types.NetworkSettingsBase{Ports: ports}}
+	pool := safe.NewPool(context.Background())
+	defer pool.Stop()
+	starts := make(chan struct{}, 1)
+	urls := make(chan string, 1)
+	listener := refreshOnStart(func(conf dynamic.Configuration) {
+		replaceIPs(&dockerCache{client: client}, &conf, "192.168.1.55")
+		urls <- conf.HTTP.Services["nginx@docker"].LoadBalancer.Servers[0].URL
+	}, starts, pool)
+	listener(dynamic.Configuration{HTTP: &dynamic.HTTPConfiguration{Services: map[string]*dynamic.Service{
+		"nginx@docker": {LoadBalancer: &dynamic.ServersLoadBalancer{Servers: []dynamic.Server{{URL: "http://172.30.0.2:80"}}}},
+	}}})
+	require.Equal(t, "http://192.168.1.55:32768", <-urls)
+	ports["80/tcp"][0].HostPort = "32769"
+	starts <- struct{}{} // no new configuration or poll
+	select {
+	case url := <-urls:
+		require.Equal(t, "http://192.168.1.55:32769", url)
+	case <-time.After(5 * time.Second):
+		t.Fatal("start did not refresh the endpoint")
+	}
+}
 
 func TestMultiPortPublishedConfiguration(t *testing.T) {
 	store := processFile(t, "multi-port.yml")
