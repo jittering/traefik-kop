@@ -100,7 +100,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eo pipefail
-          goreleaser release --clean --snapshot --parallelism 2
+          goreleaser release --clean --snapshot --parallelism 2 --skip=archive
 
       - name: Push docker images
         if: ${{ inputs.push-docker-images && github.ref == 'refs/heads/main' }}
