@@ -26,7 +26,8 @@ env:
 jobs:
   build:
     name: Build
-    runs-on: self-hosted
+    # Fork PRs should use GitHub-hosted workers, not the shared Docker host.
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'self-hosted' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -34,13 +35,32 @@ jobs:
           fetch-depth: ${{ inputs.fetch-depth }}
 
       - name: Log in to the Container registry
+        if: ${{ github.event_name != 'pull_request' }}
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Configure self-hosted build
+        id: runner-config
+        if: ${{ runner.environment == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        run: |
+          set -eu
+          # These settings are optional and supplied by the runner.
+          if [ "${CI_SKIP_QEMU_SETUP:-}" = true ]; then
+            echo 'skip-qemu=true' >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "${CI_GO_CACHE_ROOT:-}" ] && mountpoint -q -- "$CI_GO_CACHE_ROOT"; then
+            umask 077
+            root="$CI_GO_CACHE_ROOT/go/$GITHUB_REPOSITORY_ID/$RUNNER_OS-$RUNNER_ARCH"
+            mkdir -p -- "$root/build" "$root/mod"
+            printf 'GOCACHE=%s/build\nGOMODCACHE=%s/mod\n' "$root" "$root" >> "$GITHUB_ENV"
+            echo 'cache-enabled=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up QEMU
+        if: ${{ inputs.release || steps.runner-config.outputs.skip-qemu != 'true' }}
         uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
@@ -50,41 +70,21 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: false
-
-      - name: Remote cache
-        uses: actions/cache@v6
-        if: ${{ runner.environment == 'github-hosted' }}
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-
-      # repo disappeared
-      # - name: Local cache
-      #   uses: actions-self-hosted/cache@v4
-      #   if: ${{ runner.environment == 'self-hosted' }}
-      #   with:
-      #     cache-dir: /local-cache
-      #     path: |
-      #       ~/.cache/go-build
-      #       ~/go/pkg/mod
-      #     key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          cache: ${{ steps.runner-config.outputs.cache-enabled != 'true' }}
 
       - name: Set up GoReleaser
         if: ${{ !inputs.release }}
         uses: goreleaser/goreleaser-action@v7
         with:
-          version: latest
+          version: v2.20.3
           install-only: true
 
+      - name: Check module files
+        if: ${{ !inputs.release }}
+        run: go mod tidy -diff
+
       - name: Test
-        run: |
-          set -eo pipefail
-          go mod tidy
-          go mod download
-          go test ./...
+        run: go test ./...
 
       - name: Run GoReleaser
         if: ${{ inputs.release }}
@@ -101,30 +101,37 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eo pipefail
-          goreleaser release --clean --snapshot --parallelism 2
+          goreleaser release --clean --snapshot --parallelism 4 --skip=archive,before
+
+      - name: List images from this snapshot
+        if: ${{ !inputs.release }}
+        run: |
+          set -eu
+          jq -er --arg prefix "$REGISTRY/$IMAGE_NAME:" '
+            [.[] | select(.type == "Docker Image") | .name | select(startswith($prefix))]
+            | unique
+            | if length == 0 then error("No snapshot images found") else .[] end
+          ' dist/artifacts.json > "$RUNNER_TEMP/traefik-kop-snapshot-images"
 
       - name: Push docker images
-        if: ${{ inputs.push-docker-images && github.ref == 'refs/heads/main' }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        if: ${{ !inputs.release && inputs.push-docker-images && github.ref == 'refs/heads/main' }}
         run: |
-          # Manually push docker images
-          docker images --format '{{ .Repository }}:{{ .Tag }}' \
-            | grep traefik-kop \
-            | grep -v none \
-            | xargs -n 1 docker push
+          set -eu
+          while IFS= read -r image; do
+            docker push "$image"
+          done < "$RUNNER_TEMP/traefik-kop-snapshot-images"
 
-      - name: Cleanup local docker images
-        if: ${{ runner.environment == 'self-hosted' }}
+      - name: Clean up this snapshot's local images
+        if: ${{ !inputs.release }}
         run: |
-          # traefik-kop images
-          docker images --format "{{ .Repository }}\t{{ .Tag }}\t{{ .ID }}" \
-            | grep ghcr.io/jittering/traefik-kop \
-            | awk '{print $3}' \
-            | sort | uniq \
-            | xargs -r docker rmi -f
+          set -eu
+          while IFS= read -r image; do
+            docker image rm "$image"
+          done < "$RUNNER_TEMP/traefik-kop-snapshot-images"
 
-          # runner images
+      - name: Cleanup old runner images
+        if: ${{ runner.environment == 'self-hosted' && github.event_name == 'push' }}
+        run: |
           docker images --format "{{ .Repository }}\t{{ .Tag }}\t{{ .ID }}" \
             | grep myoung34/github-runner \
             | grep none \
@@ -133,6 +140,7 @@ jobs:
             | xargs -r docker rmi -f
 
       - name: Cleanup old images from registry
+        if: ${{ github.event_name == 'push' }}
         uses: dataaxiom/ghcr-cleanup-action@v1
         with:
           tags: "*-next-*"
