@@ -20,10 +20,11 @@ func TestStartRefreshResolvesCurrentHostPort(t *testing.T) {
 	defer pool.Stop()
 	starts := make(chan struct{}, 1)
 	urls := make(chan string, 1)
-	listener := refreshOnStart(func(conf dynamic.Configuration) {
+	listener := refreshConfig(func(conf dynamic.Configuration) error {
 		replaceIPs(&dockerCache{client: client}, &conf, "192.168.1.55")
 		urls <- conf.HTTP.Services["nginx@docker"].LoadBalancer.Servers[0].URL
-	}, starts, pool)
+		return nil
+	}, starts, pool, time.Second)
 	listener(dynamic.Configuration{HTTP: &dynamic.HTTPConfiguration{Services: map[string]*dynamic.Service{
 		"nginx@docker": {LoadBalancer: &dynamic.ServersLoadBalancer{Servers: []dynamic.Server{{URL: "http://172.30.0.2:80"}}}},
 	}}})
