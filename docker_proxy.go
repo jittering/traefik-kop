@@ -215,7 +215,7 @@ func (s *DockerProxyServer) start() (*fiber.App, string) {
 
 	listener, err := getAvailablePort()
 	if err != nil {
-		log.Fatal().Err(err)
+		log.Fatal().Err(err).Msg("failed to bind Docker proxy listener")
 	}
 
 	go app.Listener(disconnect.Listener(listener), fiber.ListenConfig{DisableStartupMessage: true})
