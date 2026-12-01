@@ -52,14 +52,13 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Remote cache
+      - name: Go cache (benchmark)
         uses: actions/cache@v6
-        if: ${{ runner.environment == 'github-hosted' }}
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          key: goreleaser-benchmark-${{ github.run_id }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.sum') }}
 
       # repo disappeared
       # - name: Local cache
@@ -76,7 +75,7 @@ jobs:
         if: ${{ !inputs.release }}
         uses: goreleaser/goreleaser-action@v7
         with:
-          version: latest
+          version: v2.20.3
           install-only: true
 
       - name: Test
@@ -115,7 +114,7 @@ jobs:
             | xargs -n 1 docker push
 
       - name: Cleanup local docker images
-        if: ${{ runner.environment == 'self-hosted' }}
+        if: ${{ runner.environment == 'self-hosted' && github.event_name != 'pull_request' }}
         run: |
           # traefik-kop images
           docker images --format "{{ .Repository }}\t{{ .Tag }}\t{{ .ID }}" \
@@ -133,6 +132,7 @@ jobs:
             | xargs -r docker rmi -f
 
       - name: Cleanup old images from registry
+        if: ${{ github.event_name != 'pull_request' }}
         uses: dataaxiom/ghcr-cleanup-action@v1
         with:
           tags: "*-next-*"
