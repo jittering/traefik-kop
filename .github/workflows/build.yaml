@@ -89,8 +89,7 @@ jobs:
       - name: Test
         run: |
           set -eo pipefail
-          go mod tidy
-          go mod download
+          go mod tidy -diff
           go test ./...
 
       - name: Run GoReleaser
@@ -108,7 +107,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eo pipefail
-          goreleaser release --clean --snapshot --parallelism 4 --skip=archive
+          goreleaser release --clean --snapshot --parallelism 4 --skip=archive,before
 
       - name: Push docker images
         if: ${{ inputs.push-docker-images && github.ref == 'refs/heads/main' }}
