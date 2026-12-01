@@ -3,6 +3,7 @@ package traefikkop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"github.com/traefik/traefik/v3/pkg/config/dynamic"
+	"github.com/traefik/traefik/v3/pkg/provider/docker"
 )
 
 func init() {
@@ -161,4 +163,44 @@ func Test_replacePortsNoService(t *testing.T) {
 	replaceIPs(fc, cfg, "4.4.4.4")
 	require.False(t, strings.HasSuffix(cfg.HTTP.Services["nginx-nginx@docker"].LoadBalancer.Servers[0].URL, "4.4.4.4:80"))
 	require.True(t, strings.HasSuffix(cfg.HTTP.Services["nginx-nginx@docker"].LoadBalancer.Servers[0].URL, "4.4.4.4:8888"))
+}
+
+type failingStore struct {
+	TraefikStore
+	errs  []error
+	calls int
+}
+
+func (s *failingStore) Store(conf dynamic.Configuration) error {
+	idx := s.calls
+	s.calls++
+	if idx < len(s.errs) {
+		return s.errs[idx]
+	}
+	return nil
+}
+
+func Test_createConfigHandler_StoreErrorDoesNotPanic(t *testing.T) {
+	store := &failingStore{
+		errs: []error{errors.New("redis connection refused"), nil},
+	}
+	dp := &docker.Provider{}
+	dc := &fakeDockerClient{}
+	handler := createConfigHandler(Config{SkipReplace: true}, store, dp, dc)
+
+	conf := dynamic.Configuration{
+		HTTP: &dynamic.HTTPConfiguration{},
+		TCP:  &dynamic.TCPConfiguration{},
+		UDP:  &dynamic.UDPConfiguration{},
+	}
+
+	require.NotPanics(t, func() {
+		handler(conf)
+	})
+	require.Equal(t, 1, store.calls)
+
+	require.NotPanics(t, func() {
+		handler(conf)
+	})
+	require.Equal(t, 2, store.calls)
 }
