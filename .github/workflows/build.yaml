@@ -53,12 +53,20 @@ jobs:
           cache: false
 
       - name: Go cache (benchmark)
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: goreleaser-benchmark-${{ github.run_id }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.sum') }}
+        run: |
+          set -eu
+          mountpoint -q /local-cache
+          root="/local-cache/traefik-kop-benchmark/${GITHUB_RUN_ID}"
+          if test "$GITHUB_RUN_ATTEMPT" = 1; then
+            umask 077
+            mkdir -p -- "${root%/*}"
+            mkdir -- "$root"
+            mkdir -- "$root/build" "$root/mod"
+          else
+            test -d "$root/build"
+            test -d "$root/mod"
+          fi
+          printf 'GOCACHE=%s/build\nGOMODCACHE=%s/mod\n' "$root" "$root" >> "$GITHUB_ENV"
 
       # repo disappeared
       # - name: Local cache
