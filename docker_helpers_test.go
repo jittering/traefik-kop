@@ -11,6 +11,7 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/docker/cli/cli/compose/loader"
 	compose "github.com/docker/cli/cli/compose/types"
@@ -343,7 +344,7 @@ func processFileWithConfig(t *testing.T, store TraefikStore, config *Config, fil
 
 	routinesPool := safe.NewPool(context.Background())
 	watcher := newConfigurationWatcher(routinesPool, dp)
-	watcher.AddListener(handleConfigChange)
+	watcher.AddListener(refreshConfig(handleConfigChange, nil, routinesPool, time.Second))
 
 	// ensure we get exactly one change
 	wgChanges := sync.WaitGroup{}

@@ -385,6 +385,10 @@ event also refreshes published endpoints. This picks up a new ephemeral host
 port after `docker restart` even when the container IP stays the same and
 polling is disabled.
 
+If a configuration write to Redis fails, KOP waits five seconds and retries
+with the latest configuration. Retries continue until a write succeeds, even
+when Docker polling and Redis TTL renewal are disabled.
+
 ### Traefik Docker Provider Config
 
 In addition to the simple `--docker-host` setting above, all [Docker Provider

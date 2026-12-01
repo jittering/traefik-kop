@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/docker/docker/api/types"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/traefik/traefik/v3/pkg/config/dynamic"
 	"github.com/traefik/traefik/v3/pkg/provider/docker"
+	"github.com/traefik/traefik/v3/pkg/safe"
 )
 
 func init() {
@@ -203,4 +205,37 @@ func Test_createConfigHandler_StoreErrorDoesNotPanic(t *testing.T) {
 		handler(conf)
 	})
 	require.Equal(t, 2, store.calls)
+}
+
+func TestPublishLatestConfigAfterRedisRecovery(t *testing.T) {
+	server, store, conf := newTTLTestStore(t, 0)
+	pool := safe.NewPool(context.Background())
+	defer pool.Stop()
+	handle := createConfigHandler(Config{SkipReplace: true}, store, &docker.Provider{}, createTestClient(nil))
+	listener := refreshConfig(handle, nil, pool, 20*time.Millisecond)
+
+	const key = "traefik/http/routers/nginx/rule"
+	router := conf.HTTP.Routers["nginx@docker"]
+	initial := router.Rule
+	listener(conf)
+	got, err := server.Get(key)
+	require.NoError(t, err)
+	require.Equal(t, initial, got)
+
+	server.SetError("ERR unavailable")
+	router.Rule = "Host(`intermediate.local`)"
+	listener(conf)
+	const latest = "Host(`latest.local`)"
+	router.Rule = latest
+	listener(conf)
+	got, err = server.Get(key)
+	require.NoError(t, err)
+	require.Equal(t, initial, got)
+
+	// No watcher update, container start, poll, or TTL renewal after recovery.
+	server.SetError("")
+	require.Eventually(t, func() bool {
+		got, err := server.Get(key)
+		return err == nil && got == latest
+	}, 3*time.Second, 10*time.Millisecond)
 }

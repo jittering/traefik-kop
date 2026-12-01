@@ -56,8 +56,8 @@ func newDockerProvider(config Config) *docker.Provider {
 }
 
 // createConfigHandler returns a function that processes new traefik configurations
-func createConfigHandler(config Config, store TraefikStore, dp *docker.Provider, dockerClient client.APIClient) func(conf dynamic.Configuration) {
-	return func(conf dynamic.Configuration) {
+func createConfigHandler(config Config, store TraefikStore, dp *docker.Provider, dockerClient client.APIClient) func(dynamic.Configuration) error {
+	return func(conf dynamic.Configuration) error {
 		// logrus.Printf("got new conf..\n")
 		// fmt.Printf("%s\n", dumpJson(conf))
 		log.Info().Msg("refreshing traefik-kop configuration")
@@ -83,6 +83,7 @@ func createConfigHandler(config Config, store TraefikStore, dp *docker.Provider,
 		if err != nil {
 			log.Error().Err(err).Msg("failed to store configuration")
 		}
+		return err
 	}
 }
 
@@ -164,39 +165,56 @@ func Start(config Config) {
 	}
 
 	watcher := newConfigurationWatcher(routinesPool, multiProvider)
-	if proxy.starts != nil {
-		handleConfigChange = refreshOnStart(handleConfigChange, proxy.starts, routinesPool)
-	}
-	watcher.AddListener(handleConfigChange)
+	watcher.AddListener(refreshConfig(handleConfigChange, proxy.starts, routinesPool, 5*time.Second))
 	watcher.Start()
 
 	select {} // go forever
 }
 
-// Traefik suppresses identical internal configurations even when a restart
-// changes the published port. Replay from before replaceIPs mutated the URLs.
-func refreshOnStart(handle func(dynamic.Configuration), starts <-chan struct{}, pool *safe.Pool) func(dynamic.Configuration) {
+// Traefik suppresses identical configurations. Replay the latest input on a
+// container start or a failed publish, before replaceIPs mutated its URLs.
+func refreshConfig(handle func(dynamic.Configuration) error, starts <-chan struct{}, pool *safe.Pool, retryDelay time.Duration) func(dynamic.Configuration) {
 	var mu sync.Mutex
 	var last *dynamic.Configuration
+	var pending bool
+	retry := time.NewTimer(retryDelay)
+	retry.Stop()
+
+	// Called with mu held so an old retry cannot overwrite a newer publish.
+	publish := func(conf dynamic.Configuration) {
+		pending = handle(conf) != nil
+		if pending {
+			retry.Reset(retryDelay)
+		} else {
+			retry.Stop()
+			if starts == nil {
+				last = nil
+			}
+		}
+	}
 	pool.GoCtx(func(ctx context.Context) {
+		defer retry.Stop()
 		for {
+			var retryOnly bool
 			select {
 			case <-ctx.Done():
 				return
+			case <-retry.C:
+				retryOnly = true
 			case <-starts:
-				mu.Lock()
-				if last != nil {
-					handle(*last.DeepCopy())
-				}
-				mu.Unlock()
 			}
+			mu.Lock()
+			if last != nil && (!retryOnly || pending) {
+				publish(*last.DeepCopy())
+			}
+			mu.Unlock()
 		}
 	})
 	return func(conf dynamic.Configuration) {
 		mu.Lock()
 		defer mu.Unlock()
 		last = conf.DeepCopy()
-		handle(conf)
+		publish(conf)
 	}
 }
 
