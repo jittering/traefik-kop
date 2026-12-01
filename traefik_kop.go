@@ -88,6 +88,10 @@ func createConfigHandler(config Config, store TraefikStore, dp *docker.Provider,
 
 // Start the main traefik-kop run-loop
 func Start(config Config) {
+	if config.PollInterval < 0 {
+		log.Fatal().Msg("--poll-interval must be non-negative (0 disables polling)")
+	}
+
 	dp := newDockerProvider(config)
 	upstream, err := upstreamDockerClient(dp.ClientConfig)
 	if err != nil {
