@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.22.0
+
+### Fixes
+
+- Retry publishing the latest configuration after a Redis write fails, even with Docker polling and Redis TTL renewal disabled (resolves [#112](https://github.com/jittering/traefik-kop/issues/112); [#113, thanks @Yshuro](https://github.com/jittering/traefik-kop/pull/113), [#115](https://github.com/jittering/traefik-kop/pull/115))
+- Re-detect ephemeral host ports when Docker containers restart, even if the container IP stays the same and polling is disabled ([#114](https://github.com/jittering/traefik-kop/pull/114), thanks to @koraysels for [#111](https://github.com/jittering/traefik-kop/pull/111))
+
+### Other
+
+- Upgrade embedded Traefik to v3.8.0 and raise the Go build requirement to 1.27 ([#114](https://github.com/jittering/traefik-kop/pull/114))
+
 ## v0.21.0
 
 ### New Features
