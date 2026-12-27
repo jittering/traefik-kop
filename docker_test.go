@@ -174,6 +174,22 @@ func Test_retryStatusAcceptedWhenUnused(t *testing.T) {
 	assert.Equal(t, []string{"400", "500-599"}, conf.HTTP.Middlewares["retry-mid-0"].Retry.Status)
 }
 
+func Test_mixedCaseNames(t *testing.T) {
+	store := processFile(t, "mixed-case.yml")
+
+	assertServiceIPs(t, store, []svc{
+		{"helloworld", "http", "http://192.168.100.100:5555"},
+		{"MyApi", "http", "http://192.168.100.200:5566"},
+		{"OtherApp", "http", "http://192.168.100.100:9000"},
+		{"MyDns", "udp", "192.168.100.100:5588"},
+	})
+
+	// no container is in the namespace
+	store = processFileWithConfig(t, nil, &Config{Namespace: []string{"foobar"}}, "mixed-case.yml")
+	assert.Empty(t, g(store, "traefik/http/routers/HelloWorld/service"))
+	assert.Empty(t, g(store, "traefik/http/services/helloworld/loadBalancer/servers/0/url"))
+}
+
 func g(s TraefikStore, k string) string {
 	v, err := s.Get(k)
 	if err != nil {

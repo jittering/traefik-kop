@@ -1,0 +1,41 @@
+services:
+  # router label only: found by the router name
+  helloworld:
+    image: helloworld
+    restart: unless-stopped
+    ports:
+      - 5555:80
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.HelloWorld.rule=Host(`hello.local`)"
+  api:
+    image: helloworld
+    restart: unless-stopped
+    ports:
+      - 5566:80
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.MyApi.rule=Host(`api.local`)"
+      - "traefik.http.routers.MyApi.service=MyApi"
+      - "traefik.http.services.MyApi.loadbalancer.server.port=80"
+      - "kop.MyApi.bind.ip=192.168.100.200"
+  # explicit port which is not the published one
+  other:
+    image: helloworld
+    restart: unless-stopped
+    ports:
+      - 5577:80
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.OtherApp.rule=Host(`other.local`)"
+      - "traefik.http.routers.OtherApp.service=OtherApp"
+      - "traefik.http.services.OtherApp.loadbalancer.server.port=9000"
+  # no router, so only the service name can find it
+  dns:
+    image: helloworld
+    restart: unless-stopped
+    ports:
+      - 5588:53/udp
+    labels:
+      - "traefik.enable=true"
+      - "traefik.udp.services.MyDns.loadbalancer.server.port=53"
