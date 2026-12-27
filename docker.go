@@ -119,9 +119,9 @@ func (dc *dockerCache) findContainerByServiceName(svcType string, svcName string
 	routerName = stripDocker(routerName)
 
 	for _, container := range dc.details {
-		// check labels
-		svcNeedle := fmt.Sprintf("traefik.%s.services.%s.", svcType, svcName)
-		routerNeedle := fmt.Sprintf("traefik.%s.routers.%s.", svcType, routerName)
+		// check labels, whose keys populate() lowercased
+		svcNeedle := strings.ToLower(fmt.Sprintf("traefik.%s.services.%s.", svcType, svcName))
+		routerNeedle := strings.ToLower(fmt.Sprintf("traefik.%s.routers.%s.", svcType, routerName))
 		for k := range container.Config.Labels {
 			if strings.HasPrefix(k, svcNeedle) || (routerName != "" && strings.HasPrefix(k, routerNeedle)) {
 				log.Debug().Msgf("found container '%s' (%s) for service '%s'", container.Name, container.ID, svcName)
@@ -137,7 +137,7 @@ func (dc *dockerCache) findContainerByServiceName(svcType string, svcName string
 func isPortSet(container container.InspectResponse, svcType string, svcName string) string {
 	svcName = stripDocker(svcName)
 	needle := fmt.Sprintf("traefik.%s.services.%s.loadbalancer.server.port", svcType, svcName)
-	return container.Config.Labels[needle]
+	return container.Config.Labels[strings.ToLower(needle)]
 }
 
 // getServicePortBinding resolves an internal port for the service's transport.

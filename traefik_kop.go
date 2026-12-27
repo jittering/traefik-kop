@@ -582,7 +582,7 @@ func getKopOverrideBinding(dc *dockerCache, conf *dynamic.Configuration, svcType
 	}
 
 	svcName = stripDocker(svcName)
-	svcNeedle := fmt.Sprintf("kop.%s.bind.ip", svcName)
+	svcNeedle := strings.ToLower(fmt.Sprintf("kop.%s.bind.ip", svcName))
 	if ip := container.Config.Labels[svcNeedle]; ip != "" {
 		log.Debug().Msgf("found label %s with IP '%s' for service %s", svcNeedle, ip, svcName)
 		return ip, true
